@@ -125,6 +125,71 @@
       color: #fca5a5;
     }
 
+    /* Modo Tela Cheia: apenas o Layout TIPLAM até as bordas do monitor ou TV */
+    body.layout-fullscreen-active {
+      overflow: hidden;
+    }
+    body.layout-fullscreen-active > header,
+    body.layout-fullscreen-active > #statusBanner,
+    body.layout-fullscreen-active > #ldlLiveBanner {
+      display: none !important;
+    }
+    body.layout-fullscreen-active > main {
+      position: fixed;
+      inset: 0;
+      width: 100vw;
+      height: 100vh;
+      z-index: 60;
+    }
+    body.layout-fullscreen-active #canvasWrapper {
+      width: 100%;
+      height: 100%;
+      padding: 0 !important;
+      overflow: hidden;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background-color: #f8fafc;
+    }
+    html.dark-theme body.layout-fullscreen-active #canvasWrapper {
+      background-color: #0b1120;
+    }
+    body.layout-fullscreen-active #svgContainer {
+      margin: 0 !important;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    body.layout-fullscreen-active #tiplamSvg {
+      border-radius: 0 !important;
+      border: none !important;
+      box-shadow: none !important;
+    }
+    #fullscreenFloatingBar {
+      position: fixed;
+      top: 12px;
+      right: 12px;
+      z-index: 90;
+      display: none;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 10px;
+      border-radius: 10px;
+      background: rgba(15, 23, 42, 0.82);
+      border: 1px solid rgba(255, 255, 255, 0.22);
+      backdrop-filter: blur(8px);
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
+      opacity: 0.45;
+      transition: opacity 0.2s ease, transform 0.2s ease;
+    }
+    #fullscreenFloatingBar:hover,
+    #fullscreenFloatingBar:focus-within {
+      opacity: 1;
+    }
+    body.layout-fullscreen-active #fullscreenFloatingBar {
+      display: flex;
+    }
+
     ::-webkit-scrollbar {
       width: 6px;
       height: 6px;
@@ -162,6 +227,15 @@
 
     <!-- Controles Rápidos -->
     <div class="flex flex-wrap items-center gap-2">
+      <button
+        type="button"
+        id="btnFullscreen"
+        title="Expandir apenas o Layout TIPLAM em tela cheia"
+        class="px-3 py-1.5 rounded-lg bg-white/15 hover:bg-white/25 active:bg-white/30 text-white text-xs sm:text-sm font-semibold border border-white/25 shadow-sm transition flex items-center gap-1.5"
+      >
+        <span id="fullscreenBtnIcon" aria-hidden="true">⛶</span>
+        <span id="fullscreenBtnLabel">Tela cheia</span>
+      </button>
       <button
         type="button"
         id="btnThemeMode"
@@ -215,6 +289,26 @@
 
     <!-- Container do Diagrama SVG (Layout do Projeto LDL) -->
     <div id="canvasWrapper" class="flex-1 bg-white relative overflow-auto p-2 sm:p-4">
+      <!-- Barra flutuante discreta para sair da tela cheia em monitores e TVs -->
+      <div id="fullscreenFloatingBar" role="region" aria-label="Controles de tela cheia">
+        <button
+          type="button"
+          id="btnFullscreenFit"
+          title="Preencher tela"
+          class="px-2.5 py-1 rounded-md bg-white/15 hover:bg-white/25 text-white text-xs font-semibold transition"
+        >
+          Ajustar
+        </button>
+        <button
+          type="button"
+          id="btnExitFullscreen"
+          title="Sair da tela cheia (Esc)"
+          class="px-3 py-1 rounded-md bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold transition flex items-center gap-1"
+        >
+          <span>✕</span>
+          <span>Sair da Tela cheia</span>
+        </button>
+      </div>
       <div id="svgContainer" class="mx-auto" style="width: 1460px; height: 860px;">
         <svg id="tiplamSvg" viewBox="0 0 1460 860" class="w-full h-full bg-white rounded-xl border border-slate-200 shadow-inner block" xmlns="http://www.w3.org/2000/svg">
           <defs>
@@ -835,6 +929,119 @@
     let selectedAmvId = 6;
     let currentZoom = 1.0;
     let alertsCleared = false;
+    let isLayoutFullscreen = false;
+
+    function isBrowserFullscreenActive() {
+      return Boolean(
+        document.fullscreenElement ||
+        document.webkitFullscreenElement ||
+        document.mozFullScreenElement ||
+        document.msFullscreenElement
+      );
+    }
+
+    function updateFullscreenButtonUI() {
+      const labelEl = document.getElementById("fullscreenBtnLabel");
+      const iconEl = document.getElementById("fullscreenBtnIcon");
+      if (!labelEl || !iconEl) return;
+      if (isLayoutFullscreen) {
+        iconEl.textContent = "⛶";
+        labelEl.textContent = "Sair da Tela cheia";
+      } else {
+        iconEl.textContent = "⛶";
+        labelEl.textContent = "Tela cheia";
+      }
+    }
+
+    function fitFullscreenToViewport() {
+      const vw = Math.max(320, window.innerWidth);
+      const vh = Math.max(240, window.innerHeight);
+      // Preenche toda a área do monitor/TV mantendo o sinótico legível até as bordas
+      const scaleW = vw / BASE_WIDTH;
+      const scaleH = vh / BASE_HEIGHT;
+      const edgeScale = Math.max(0.45, Math.min(scaleW, scaleH));
+      currentZoom = edgeScale;
+      const container = document.getElementById("svgContainer");
+      container.style.width = `${Math.round(BASE_WIDTH * edgeScale)}px`;
+      container.style.height = `${Math.round(BASE_HEIGHT * edgeScale)}px`;
+      document.getElementById("zoomLabel").textContent = `${Math.round(edgeScale * 100)}%`;
+    }
+
+    function syncFullscreenState() {
+      const nativeFs = isBrowserFullscreenActive();
+      if (!nativeFs && !isLayoutFullscreen) {
+        document.body.classList.remove("layout-fullscreen-active");
+        updateFullscreenButtonUI();
+        return;
+      }
+      if (nativeFs && !isLayoutFullscreen) {
+        isLayoutFullscreen = true;
+      }
+      if (!nativeFs && isLayoutFullscreen && document.body.classList.contains("layout-fullscreen-active")) {
+        // Caso o usuário tenha pressionado Esc com overlay ativo
+        document.body.classList.add("layout-fullscreen-active");
+      }
+      updateFullscreenButtonUI();
+      if (isLayoutFullscreen) {
+        document.body.classList.add("layout-fullscreen-active");
+        fitFullscreenToViewport();
+      } else {
+        document.body.classList.remove("layout-fullscreen-active");
+        fitToScreen();
+      }
+    }
+
+    async function enterLayoutFullscreen() {
+      isLayoutFullscreen = true;
+      document.body.classList.add("layout-fullscreen-active");
+      updateFullscreenButtonUI();
+      fitFullscreenToViewport();
+
+      const targetEl = document.documentElement;
+      const reqFs =
+        targetEl.requestFullscreen ||
+        targetEl.webkitRequestFullscreen ||
+        targetEl.mozRequestFullScreen ||
+        targetEl.msRequestFullscreen;
+
+      if (typeof reqFs === "function" && !isBrowserFullscreenActive()) {
+        try {
+          await reqFs.call(targetEl);
+        } catch (err) {
+          // Fallback automático para modo tela cheia na janela/viewport caso bloqueado por iframe ou política do navegador
+        }
+      }
+    }
+
+    async function exitLayoutFullscreen() {
+      isLayoutFullscreen = false;
+      document.body.classList.remove("layout-fullscreen-active");
+      updateFullscreenButtonUI();
+
+      if (isBrowserFullscreenActive()) {
+        const exitFs =
+          document.exitFullscreen ||
+          document.webkitExitFullscreen ||
+          document.mozCancelFullScreen ||
+          document.msExitFullscreen;
+        if (typeof exitFs === "function") {
+          try {
+            await exitFs.call(document);
+          } catch (err) {
+            // Ignora erro caso já tenha saído do fullscreen nativo
+          }
+        }
+      }
+      fitToScreen();
+    }
+
+    function toggleLayoutFullscreen() {
+      if (isLayoutFullscreen || isBrowserFullscreenActive()) {
+        exitLayoutFullscreen();
+      } else {
+        enterLayoutFullscreen();
+      }
+    }
 
     function createSvgEl(tag, attrs = {}) {
       const el = document.createElementNS("http://www.w3.org/2000/svg", tag);
@@ -1445,10 +1652,45 @@
       updateAll();
       fitToScreen();
 
+      document.getElementById("btnFullscreen").addEventListener("click", toggleLayoutFullscreen);
+      document.getElementById("btnExitFullscreen").addEventListener("click", exitLayoutFullscreen);
+      document.getElementById("btnFullscreenFit").addEventListener("click", fitFullscreenToViewport);
       document.getElementById("btnThemeMode").addEventListener("click", cycleThemeMode);
       document.getElementById("btnZoomIn").addEventListener("click", () => applyZoom(currentZoom + 0.1));
       document.getElementById("btnZoomOut").addEventListener("click", () => applyZoom(currentZoom - 0.1));
-      document.getElementById("btnZoomReset").addEventListener("click", fitToScreen);
+      document.getElementById("btnZoomReset").addEventListener("click", () => {
+        if (isLayoutFullscreen) {
+          fitFullscreenToViewport();
+        } else {
+          fitToScreen();
+        }
+      });
+
+      document.addEventListener("fullscreenchange", () => {
+        if (!isBrowserFullscreenActive() && isLayoutFullscreen) {
+          isLayoutFullscreen = false;
+          document.body.classList.remove("layout-fullscreen-active");
+          updateFullscreenButtonUI();
+          fitToScreen();
+        } else if (isBrowserFullscreenActive()) {
+          isLayoutFullscreen = true;
+          document.body.classList.add("layout-fullscreen-active");
+          updateFullscreenButtonUI();
+          fitFullscreenToViewport();
+        }
+      });
+
+      document.addEventListener("keydown", (e) => {
+        if (e.key === "Escape" && isLayoutFullscreen) {
+          exitLayoutFullscreen();
+        }
+      });
+
+      window.addEventListener("resize", () => {
+        if (isLayoutFullscreen) {
+          fitFullscreenToViewport();
+        }
+      });
     });
   </script>
 
