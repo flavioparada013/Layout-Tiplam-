@@ -3228,7 +3228,17 @@
       return lista.length > 0 ? lista[0] : null;
     }
 
-    function resolverSubtrechoLinhaParaAmv(codigoLinha, amvsOrdenados, isSaidaFinal) {
+    function isZeroLengthSvgPath(d) {
+      if (!d || typeof d !== "string") return true;
+      const nums = d.match(/-?\d+(?:\.\d+)?/g);
+      if (!nums || nums.length < 4) return true;
+      for (let i = 2; i < nums.length; i += 2) {
+        if (nums[i] !== nums[0] || nums[i + 1] !== nums[1]) return false;
+      }
+      return true;
+    }
+
+    function resolverSubtrechoLinhaParaAmv(codigoLinha, amvsOrdenados, isSaidaFinal, linhasContexto = []) {
       const incidentes = TIPLAM_SEGMENT_INCIDENT_AMVS[codigoLinha] || [];
       const mapaLinha = TIPLAM_LINE_TO_AMV_PATHS[codigoLinha];
 
@@ -3237,41 +3247,62 @@
         return geom && Array.isArray(geom.paths) ? geom.paths : [];
       }
 
-      // Escolhe o AMV de contato da linha na ordem apropriada (entrada = primeiro incidente, saída = último incidente)
+      // Escolhe o AMV de contato da linha na ordem apropriada, ignorando entradas de comprimento zero
       const listaBusca = isSaidaFinal ? [...amvsOrdenados].reverse() : amvsOrdenados;
-      let amvContato = null;
+      let temIncidenteNaLinha = false;
+
       for (let i = 0; i < listaBusca.length; i++) {
-        if (incidentes.includes(listaBusca[i])) {
-          amvContato = listaBusca[i];
-          break;
+        const amvContato = listaBusca[i];
+        if (!incidentes.includes(amvContato)) continue;
+        temIncidenteNaLinha = true;
+
+        const entradaMapa = mapaLinha[amvContato];
+        if (!entradaMapa) continue;
+
+        let candidatos = [];
+        if (typeof entradaMapa === "string") {
+          candidatos = [entradaMapa];
+        } else {
+          const outroAmvNaMesmaLinha = amvsOrdenados.find(
+            id => id !== amvContato && incidentes.includes(id) && entradaMapa[id]
+          );
+          if (outroAmvNaMesmaLinha && entradaMapa[outroAmvNaMesmaLinha]) {
+            candidatos = [entradaMapa[outroAmvNaMesmaLinha]];
+          } else if (codigoLinha === "F3-A" && amvContato === 18 && Array.isArray(linhasContexto)) {
+            const vemDoSulFerti = linhasContexto.some(c => ["F2-B", "F2-A", "F1-A", "F1-B"].includes(c));
+            const vemDoNorte = linhasContexto.some(c => ["F3-B", "F3-C", "D-A"].includes(c));
+            if (vemDoSulFerti && !vemDoNorte) {
+              candidatos = ["M 28 400 L 28 372"];
+            } else if (entradaMapa.default) {
+              candidatos = [entradaMapa.default];
+            }
+          } else if (entradaMapa.default) {
+            candidatos = [entradaMapa.default];
+          }
+        }
+
+        const validos = candidatos.filter(d => !isZeroLengthSvgPath(d));
+        if (validos.length > 0) {
+          return validos;
         }
       }
 
-      if (amvContato === null) {
+      if (!temIncidenteNaLinha) {
         const geom = tiplamSegmentGeom[codigoLinha];
         return geom && Array.isArray(geom.paths) ? geom.paths : [];
       }
 
-      const entradaMapa = mapaLinha[amvContato];
-      if (!entradaMapa) {
-        const geom = tiplamSegmentGeom[codigoLinha];
-        return geom && Array.isArray(geom.paths) ? geom.paths : [];
-      }
+      return [];
+    }
 
-      if (typeof entradaMapa === "string") {
-        return [entradaMapa];
-      }
-
-      // Quando o AMV está no meio da linha (ex.: AMV 17 em G2-C, 18 em F3-A, 20 em F2-B, 21 em F1-B, 25 em G2-B, 12 em T-A),
-      // verifica qual outro AMV travado pertence à mesma linha para desenhar o lado oposto à travessia
-      const outroAmvNaMesmaLinha = amvsOrdenados.find(
-        id => id !== amvContato && incidentes.includes(id) && entradaMapa[id]
-      );
-      if (outroAmvNaMesmaLinha && entradaMapa[outroAmvNaMesmaLinha]) {
-        return [entradaMapa[outroAmvNaMesmaLinha]];
-      }
-
-      return entradaMapa.default ? [entradaMapa.default] : [];
+    function adicionarLigacoesDiretasEntreAmvsTravados(lockedAmvsSet, pathsSet) {
+      if (!lockedAmvsSet || lockedAmvsSet.size < 2) return;
+      Object.entries(tiplamAmvRoutingPaths).forEach(([parKey, pathD]) => {
+        const [a, b] = parKey.split("-").map(Number);
+        if (lockedAmvsSet.has(a) && lockedAmvsSet.has(b)) {
+          pathsSet.add(pathD);
+        }
+      });
     }
 
     function calcularRotaTravaComposicaoRoxa(linhas, amvs) {
@@ -3292,29 +3323,23 @@
           const primeiraLinha = linhasNorm[0];
           const ultimaLinha = linhasNorm[linhasNorm.length - 1];
 
-          // 1. Subtrecho exato da linha de origem até a chave de entrada da travessia
-          resolverSubtrechoLinhaParaAmv(primeiraLinha, amvsNum, false).forEach(d => pathsSet.add(d));
+          // 1. Subtrecho exato da linha de origem até a chave travada
+          resolverSubtrechoLinhaParaAmv(primeiraLinha, amvsNum, false, linhasNorm).forEach(d => pathsSet.add(d));
 
-          // 2. Eventuais linhas intermediárias completas
+          // 2. Eventuais linhas intermediárias respeitando as chaves seletoras travadas nelas
           linhasNorm.slice(1, -1).forEach(code => {
-            const geom = tiplamSegmentGeom[code];
-            if (geom && Array.isArray(geom.paths)) {
-              geom.paths.forEach(d => pathsSet.add(d));
-            }
+            resolverSubtrechoLinhaParaAmv(code, amvsNum, false, linhasNorm).forEach(d => pathsSet.add(d));
           });
 
-          // 3. Subtrecho exato da última chave travada até o destino da linha final
-          resolverSubtrechoLinhaParaAmv(ultimaLinha, amvsNum, true).forEach(d => pathsSet.add(d));
+          // 3. Subtrecho exato da última chave travada até a linha final
+          resolverSubtrechoLinhaParaAmv(ultimaLinha, amvsNum, true, linhasNorm).forEach(d => pathsSet.add(d));
         } else {
           const unicaLinha = linhasNorm[0];
-          resolverSubtrechoLinhaParaAmv(unicaLinha, amvsNum, false).forEach(d => pathsSet.add(d));
+          resolverSubtrechoLinhaParaAmv(unicaLinha, amvsNum, false, linhasNorm).forEach(d => pathsSet.add(d));
         }
 
-        // 4. Ligações contínuas entre cada par consecutivo de AMVs travados (diretos ou via AMVs intermediários)
-        for (let i = 0; i < amvsNum.length - 1; i++) {
-          const links = obterCaminhoPathsEntreDoisAmvs(amvsNum[i], amvsNum[i + 1]);
-          links.forEach(d => pathsSet.add(d));
-        }
+        // 4. Ligações diretas apenas entre pares de AMVs que estejam ambos travados (sem desviar por chaves não travadas)
+        adicionarLigacoesDiretasEntreAmvsTravados(lockedAmvsSet, pathsSet);
       } else if (linhasNorm.length > 0) {
         linhasNorm.forEach(code => {
           const geom = tiplamSegmentGeom[code];
@@ -3323,10 +3348,7 @@
           }
         });
       } else if (amvsNum.length > 0) {
-        for (let i = 0; i < amvsNum.length - 1; i++) {
-          const links = obterCaminhoPathsEntreDoisAmvs(amvsNum[i], amvsNum[i + 1]);
-          links.forEach(d => pathsSet.add(d));
-        }
+        adicionarLigacoesDiretasEntreAmvsTravados(lockedAmvsSet, pathsSet);
       }
 
       return {
@@ -3443,7 +3465,8 @@
           }
         });
 
-        calcularPathsAlerta(segsNormalizados, amvsNumericos, []).forEach(d => pathsSet.add(d));
+        const rotaRest = calcularRotaTravaComposicaoRoxa(segsNormalizados, amvsNumericos);
+        rotaRest.paths.forEach(d => pathsSet.add(d));
       };
 
       lista.forEach(processarItemRestricao);
@@ -3950,7 +3973,8 @@
           if (deveTravar) lockedAmvsSet.add(a);
         });
 
-        calcularPathsAlerta(segsNormalizados, amvsNumericos, []).forEach(d => pathsSet.add(d));
+        const rotaManobra = calcularRotaTravaComposicaoRoxa(segsNormalizados, amvsNumericos);
+        rotaManobra.paths.forEach(d => pathsSet.add(d));
       };
 
       lista.forEach(processarManobra);
